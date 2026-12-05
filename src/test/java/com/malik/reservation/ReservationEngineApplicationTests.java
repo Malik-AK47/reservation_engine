@@ -1,5 +1,6 @@
 package com.malik.reservation;
 
+import com.malik.reservation.idempotency.repo.IdempotencyLockRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -7,12 +8,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import org.flywaydb.core.Flyway;
+import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
 @Testcontainers
@@ -34,6 +35,9 @@ class ReservationEngineApplicationTests {
 	@Autowired
 	private Flyway flyway;
 
+	@Autowired
+	private IdempotencyLockRepository idempotencyLockRepository;
+
 	@Test
 	void contextLoads() {
 		assertNotNull(flyway);
@@ -43,5 +47,13 @@ class ReservationEngineApplicationTests {
 	void flywayMigrationsShouldBeApplied() {
 		assertNotNull(flyway.info().current());
 		assertEquals("1", flyway.info().current().getVersion().getVersion());
+	}
+
+	@Test
+	@Transactional
+	void shouldAcquirePostgresAdvisoryLock() {
+		assertDoesNotThrow(() ->
+				idempotencyLockRepository.acquire("test-user:CREATE_HOLD:test-key")
+		);
 	}
 }

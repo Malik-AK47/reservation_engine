@@ -49,4 +49,30 @@ public class IdempotencyRecord extends BaseEntity {
 
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
+
+
+    public static IdempotencyRecord create(
+            AppUser user,
+            String operation,
+            String key,
+            String payloadHash,
+            int resultStatus,
+            ReservationStatus resultReservationStatus,
+            Instant resultExpiresAt,
+            Reservation reservation,
+            Instant expiresAt
+    ) {
+        IdempotencyRecord record = new IdempotencyRecord();
+        record.user = user;
+        record.operation = operation;
+        record.key = key;
+        record.payloadHash = payloadHash;
+        record.resultStatus = resultStatus;
+        record.resultReservationStatus = resultReservationStatus;
+        record.resultExpiresAt = resultExpiresAt;
+        record.reservation = reservation;
+        record.expiresAt = expiresAt;
+
+        return record;
+    }
 }
