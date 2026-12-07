@@ -9,6 +9,7 @@ import com.malik.reservation.event.entity.EventStatus;
 import com.malik.reservation.idempotency.entity.IdempotencyRecord;
 import com.malik.reservation.idempotency.repo.IdempotencyLockRepository;
 import com.malik.reservation.idempotency.repo.IdempotencyRecordRepository;
+import com.malik.reservation.reservation.dto.CancelReservationResponse;
 import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
@@ -600,6 +601,146 @@ class ReservationServiceTest {
 
         assertEquals(ReservationStatus.HELD, reservation.getStatus());
         assertEquals(ResourceStatus.HELD, resource.getStatus());
+    }
+
+    @Test
+    void cancelReservation_shouldCancelHeldReservationAndReleaseResource() {
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        CancelReservationResponse response = reservationService.cancelReservation(userId, reservation.getId());
+
+        assertEquals(ReservationStatus.CANCELLED, response.status());
+        assertNotNull(response.cancelledAt());
+        assertEquals(ResourceStatus.AVAILABLE, resource.getStatus());
+    }
+
+    @Test
+    void cancelReservation_shouldCancelConfirmedReservationBeforeCutoff() {
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+
+        resource.hold();
+        resource.book();
+        reservation.confirm(heldAt.plusSeconds(10));
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        CancelReservationResponse response = reservationService.cancelReservation(userId, reservation.getId());
+
+        assertEquals(ReservationStatus.CANCELLED, response.status());
+        assertEquals(ResourceStatus.AVAILABLE, resource.getStatus());
+    }
+
+    @Test
+    void cancelReservation_shouldRejectWhenCancellationCutoffHasPassed() {
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+
+        resource.hold();
+        resource.book();
+        reservation.confirm(heldAt.plusSeconds(10));
+
+        // Event starts in the future, but its 30-minute cutoff has passed.
+        Event eventWithPassedCutoff = Event.createDraft(
+                "Test Event",
+                "Test Description",
+                "Pune",
+                Instant.now().plusSeconds(600),
+                Instant.now().plusSeconds(3600),
+                30
+        );
+        eventWithPassedCutoff.publish();
+
+        Resource bookedResource = Resource.create(eventWithPassedCutoff, "A-101");
+        ReflectionTestUtils.setField(bookedResource, "id", resourceId);
+        bookedResource.hold();
+        bookedResource.book();
+
+        Reservation bookedReservation = Reservation.createHold(user, bookedResource, heldAt, heldAt.plusSeconds(300));
+        ReflectionTestUtils.setField(bookedReservation, "id", reservation.getId());
+        bookedReservation.confirm(heldAt.plusSeconds(10));
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(bookedReservation));
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(bookedResource));
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(bookedReservation));
+
+        assertThrows(
+                BusinessException.class,
+                () -> reservationService.cancelReservation(userId, reservation.getId())
+        );
+
+        assertEquals(ReservationStatus.CONFIRMED, bookedReservation.getStatus());
+        assertEquals(ResourceStatus.BOOKED, bookedResource.getStatus());
+    }
+
+    @Test
+    void cancelReservation_shouldRejectWhenReservationBelongsToAnotherUser() {
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> reservationService.cancelReservation(UUID.randomUUID(), reservation.getId())
+        );
+
+        assertEquals(ReservationStatus.HELD, reservation.getStatus());
+        assertEquals(ResourceStatus.HELD, resource.getStatus());
+    }
+
+    @Test
+    void cancelReservation_shouldBeIdempotentWhenAlreadyCancelled() {
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+        reservation.cancel(heldAt.plusSeconds(10));
+        resource.release();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        CancelReservationResponse response = reservationService.cancelReservation(userId, reservation.getId());
+
+        assertEquals(ReservationStatus.CANCELLED, response.status());
+        assertEquals(ResourceStatus.AVAILABLE, resource.getStatus());
     }
 
     private Event createDraftEvent() {

@@ -4,6 +4,7 @@ package com.malik.reservation.reservation.controller;
 import com.malik.reservation.common.config.SecurityConfig;
 import com.malik.reservation.common.exception.BusinessException;
 import com.malik.reservation.common.exception.InvalidRequestException;
+import com.malik.reservation.reservation.dto.CancelReservationResponse;
 import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
@@ -227,5 +228,39 @@ class ReservationControllerTest {
                 .andExpect(jsonPath("$.confirmedAt").value(confirmedAt.toString()));
 
         verify(reservationService).confirmReservation(userId, reservationId);
+    }
+
+    @Test
+    void authenticatedUser_shouldCancelReservation() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID reservationId = UUID.randomUUID();
+        UUID resourceId = UUID.randomUUID();
+
+        Instant heldAt = Instant.parse("2026-12-06T10:00:00Z");
+        Instant expiresAt = heldAt.plusSeconds(300);
+        Instant cancelledAt = heldAt.plusSeconds(30);
+
+        CancelReservationResponse response = new CancelReservationResponse(
+                reservationId,
+                resourceId,
+                ReservationStatus.CANCELLED,
+                heldAt,
+                expiresAt,
+                cancelledAt
+        );
+
+        when(reservationService.cancelReservation(userId, reservationId))
+                .thenReturn(response);
+
+        mockMvc.perform(post(
+                        "/api/v1/reservations/{reservationId}/cancel",
+                        reservationId
+                ).with(jwt().jwt(jwt -> jwt.subject(userId.toString()))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reservationId").value(reservationId.toString()))
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.cancelledAt").value(cancelledAt.toString()));
+
+        verify(reservationService).cancelReservation(userId, reservationId);
     }
 }

@@ -1,6 +1,7 @@
 
 package com.malik.reservation.reservation.controller;
 
+import com.malik.reservation.reservation.dto.CancelReservationResponse;
 import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
@@ -46,6 +47,18 @@ public class ReservationController {
         UUID userId = UUID.fromString(jwt.getSubject());
 
         ConfirmReservationResponse response = reservationService.confirmReservation(userId, reservationId);
+
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/{reservationId}/cancel")
+    public ResponseEntity<CancelReservationResponse> cancelReservation(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID reservationId
+    ) {
+        UUID userId = UUID.fromString(jwt.getSubject());
+
+        CancelReservationResponse response = reservationService.cancelReservation(userId, reservationId);
 
         return ResponseEntity.ok(response);
     }

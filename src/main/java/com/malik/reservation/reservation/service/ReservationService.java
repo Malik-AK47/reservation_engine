@@ -8,6 +8,7 @@ import com.malik.reservation.event.entity.EventStatus;
 import com.malik.reservation.idempotency.entity.IdempotencyRecord;
 import com.malik.reservation.idempotency.repo.IdempotencyLockRepository;
 import com.malik.reservation.idempotency.repo.IdempotencyRecordRepository;
+import com.malik.reservation.reservation.dto.CancelReservationResponse;
 import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
@@ -194,6 +195,65 @@ public class ReservationService {
         resource.book();
 
         return toConfirmResponse(reservation);
+    }
+
+    @Transactional
+    public CancelReservationResponse cancelReservation(UUID userId, UUID reservationId) {
+        // Initial read to identify the resource to lock.
+        Reservation initialReservation = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        UUID resourceId = initialReservation.getResource().getId();
+
+        // Maintain consistent lock order across reservation operations.
+        Resource resource = resourceRepository.findByIdForUpdate(resourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Resource not found"));
+
+        Reservation reservation = reservationRepository.findByIdForUpdate(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        if (!reservation.getUser().getId().equals(userId)) {
+            throw new ResourceNotFoundException("Reservation not found");
+        }
+
+        // Repeated cancellation is safe.
+        if (reservation.getStatus() == ReservationStatus.CANCELLED) {
+            return toCancelResponse(reservation);
+        }
+
+        Instant now = Instant.now();
+
+        if (reservation.getStatus() == ReservationStatus.HELD) {
+            if (!now.isBefore(reservation.getExpiresAt())) {
+                throw new BusinessException("Reservation hold has expired");
+            }
+        } else if (reservation.getStatus() == ReservationStatus.CONFIRMED) {
+            Instant cancellationDeadline = resource.getEvent()
+                    .getStartTime()
+                    .minusSeconds(resource.getEvent().getCancellationCutoffMinutes() * 60L);
+
+            if (!now.isBefore(cancellationDeadline)) {
+                throw new BusinessException("Reservation cancellation deadline has passed");
+            }
+        } else {
+            throw new BusinessException("Only held or confirmed reservations can be cancelled");
+        }
+
+        reservation.cancel(now);
+        resource.release();
+
+        return toCancelResponse(reservation);
+    }
+
+    private CancelReservationResponse toCancelResponse(Reservation reservation) {
+        return new CancelReservationResponse(
+                reservation.getId(),
+                reservation.getResource().getId(),
+                reservation.getStatus(),
+                reservation.getHeldAt(),
+                reservation.getExpiresAt(),
+                reservation.getCancelledAt()
+        );
     }
 
     private ConfirmReservationResponse toConfirmResponse(Reservation reservation) {
