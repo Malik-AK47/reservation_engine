@@ -9,6 +9,7 @@ import com.malik.reservation.event.entity.EventStatus;
 import com.malik.reservation.idempotency.entity.IdempotencyRecord;
 import com.malik.reservation.idempotency.repo.IdempotencyLockRepository;
 import com.malik.reservation.idempotency.repo.IdempotencyRecordRepository;
+import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
 import com.malik.reservation.reservation.entity.Reservation;
@@ -513,6 +514,92 @@ class ReservationServiceTest {
         );
 
         verifyNoInteractions(idempotencyLockRepository);
+    }
+
+    @Test
+    void confirmReservation_shouldConfirmHoldAndBookResource() {
+        Instant heldAt = Instant.now();
+        Instant expiresAt = heldAt.plusSeconds(300);
+
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, expiresAt);
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        ConfirmReservationResponse response = reservationService.confirmReservation(userId, reservation.getId());
+
+        assertEquals(ReservationStatus.CONFIRMED, response.status());
+        assertNotNull(response.confirmedAt());
+        assertEquals(ResourceStatus.BOOKED, resource.getStatus());
+
+        verify(resourceRepository).findByIdForUpdate(resourceId);
+        verify(reservationRepository).findByIdForUpdate(reservation.getId());
+    }
+
+    @Test
+    void confirmReservation_shouldBeIdempotent_whenAlreadyConfirmed() {
+        Instant heldAt = Instant.now();
+        Instant expiresAt = heldAt.plusSeconds(300);
+
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, expiresAt);
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+
+        resource.hold();
+        resource.book();
+        reservation.confirm(heldAt.plusSeconds(10));
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        ConfirmReservationResponse response = reservationService.confirmReservation(userId, reservation.getId());
+
+        assertEquals(ReservationStatus.CONFIRMED, response.status());
+        assertEquals(heldAt.plusSeconds(10), response.confirmedAt());
+        assertEquals(ResourceStatus.BOOKED, resource.getStatus());
+    }
+
+    @Test
+    void confirmReservation_shouldReject_whenReservationBelongsToAnotherUser() {
+        UUID anotherUserId = UUID.randomUUID();
+
+        Instant heldAt = Instant.now();
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, heldAt.plusSeconds(300));
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        assertThrows(
+                ResourceNotFoundException.class,
+                () -> reservationService.confirmReservation(anotherUserId, reservation.getId())
+        );
+
+        assertEquals(ReservationStatus.HELD, reservation.getStatus());
+        assertEquals(ResourceStatus.HELD, resource.getStatus());
     }
 
     private Event createDraftEvent() {

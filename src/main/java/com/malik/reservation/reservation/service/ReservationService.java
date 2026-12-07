@@ -8,6 +8,7 @@ import com.malik.reservation.event.entity.EventStatus;
 import com.malik.reservation.idempotency.entity.IdempotencyRecord;
 import com.malik.reservation.idempotency.repo.IdempotencyLockRepository;
 import com.malik.reservation.idempotency.repo.IdempotencyRecordRepository;
+import com.malik.reservation.reservation.dto.ConfirmReservationResponse;
 import com.malik.reservation.reservation.dto.HoldReservationRequest;
 import com.malik.reservation.reservation.dto.HoldReservationResponse;
 import com.malik.reservation.reservation.entity.Reservation;
@@ -58,11 +59,7 @@ public class ReservationService {
     }
 
     @Transactional
-    public HoldReservationResponse createHold(
-            UUID userId,
-            String idempotencyKey,
-            HoldReservationRequest request
-    ) {
+    public HoldReservationResponse createHold(UUID userId, String idempotencyKey, HoldReservationRequest request) {
         validateIdempotencyKey(idempotencyKey);
 
         if (request == null || request.resourceId() == null) {
@@ -89,9 +86,7 @@ public class ReservationService {
 
             if (record.getExpiresAt().isAfter(idempotencyCheckTime)) {
                 if (!record.getPayloadHash().equals(payloadHash)) {
-                    throw new BusinessException(
-                            "Idempotency key was already used with a different request"
-                    );
+                    throw new BusinessException("Idempotency key was already used with a different request");
                 }
 
                 return replayResponse(record);
@@ -117,16 +112,12 @@ public class ReservationService {
         }
 
         var activeReservation = reservationRepository
-                .findByResource_IdAndStatusIn(
-                        resource.getId(),
-                        List.of(ReservationStatus.HELD, ReservationStatus.CONFIRMED)
-                );
+                .findByResource_IdAndStatusIn(resource.getId(), List.of(ReservationStatus.HELD, ReservationStatus.CONFIRMED));
 
         if (activeReservation.isPresent()) {
             Reservation reservation = activeReservation.get();
 
-            if (reservation.getStatus() == ReservationStatus.HELD
-                    && !now.isBefore(reservation.getExpiresAt())) {
+            if (reservation.getStatus() == ReservationStatus.HELD && !now.isBefore(reservation.getExpiresAt())) {
 
                 reservation.expire(now);
                 resource.release();
@@ -146,12 +137,7 @@ public class ReservationService {
 
         Instant expiresAt = now.plus(HOLD_DURATION);
 
-        Reservation reservation = Reservation.createHold(
-                user,
-                resource,
-                now,
-                expiresAt
-        );
+        Reservation reservation = Reservation.createHold(user, resource, now, expiresAt);
 
         Reservation savedReservation = reservationRepository.saveAndFlush(reservation);
 
@@ -170,6 +156,55 @@ public class ReservationService {
         idempotencyRecordRepository.save(idempotencyRecord);
 
         return toResponse(savedReservation);
+    }
+
+    @Transactional
+    public ConfirmReservationResponse confirmReservation(UUID userId, UUID reservationId) {
+        // Initial read only to determine which resource must be locked.
+        Reservation initialReservation = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        UUID resourceId = initialReservation.getResource().getId();
+
+        // Lock order: resource first, reservation second.
+        Resource resource = resourceRepository.findByIdForUpdate(resourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Resource not found"));
+
+        Reservation reservation = reservationRepository.findByIdForUpdate(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        // Hide whether a reservation exists if the caller is not its owner.
+        if (!reservation.getUser().getId().equals(userId)) {
+            throw new ResourceNotFoundException("Reservation not found");
+        }
+
+        // Repeated confirmation by the owner is safe.
+        if (reservation.getStatus() == ReservationStatus.CONFIRMED) {
+            return toConfirmResponse(reservation);
+        }
+
+        if (resource.getEvent().getStatus() != EventStatus.PUBLISHED) {
+            throw new BusinessException("Reservations can only be confirmed for published events");
+        }
+
+        Instant now = Instant.now();
+
+        // Domain method rejects non-held and expired reservations.
+        reservation.confirm(now);
+        resource.book();
+
+        return toConfirmResponse(reservation);
+    }
+
+    private ConfirmReservationResponse toConfirmResponse(Reservation reservation) {
+        return new ConfirmReservationResponse(
+                reservation.getId(),
+                reservation.getResource().getId(),
+                reservation.getStatus(),
+                reservation.getHeldAt(),
+                reservation.getExpiresAt(),
+                reservation.getConfirmedAt()
+        );
     }
 
     private HoldReservationResponse replayResponse(IdempotencyRecord record) {
@@ -200,9 +235,7 @@ public class ReservationService {
         }
 
         if (key.length() > 255) {
-            throw new InvalidRequestException(
-                    "Idempotency-Key must not exceed 255 characters"
-            );
+            throw new InvalidRequestException("Idempotency-Key must not exceed 255 characters");
         }
     }
 
@@ -211,9 +244,7 @@ public class ReservationService {
 
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(
-                    normalizedPayload.getBytes(StandardCharsets.UTF_8)
-            );
+            byte[] hash = digest.digest(normalizedPayload.getBytes(StandardCharsets.UTF_8));
 
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException exception) {
