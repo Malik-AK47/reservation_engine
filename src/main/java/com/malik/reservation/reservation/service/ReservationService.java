@@ -245,6 +245,40 @@ public class ReservationService {
         return toCancelResponse(reservation);
     }
 
+
+    @Transactional
+    public boolean expireHold(UUID reservationId) {
+        // Initial read only to identify the resource.
+        Reservation initialReservation = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        UUID resourceId = initialReservation.getResource().getId();
+
+        // Same lock order used by confirm and cancel.
+        Resource resource = resourceRepository.findByIdForUpdate(resourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Resource not found"));
+
+        Reservation reservation = reservationRepository.findByIdForUpdate(reservationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Reservation not found"));
+
+        // The candidate may have changed while the scheduler was waiting.
+        if (reservation.getStatus() != ReservationStatus.HELD) {
+            return false;
+        }
+
+        Instant now = Instant.now();
+
+        if (now.isBefore(reservation.getExpiresAt())) {
+            return false;
+        }
+
+        reservation.expire(now);
+        resource.release();
+
+        return true;
+    }
+
+
     private CancelReservationResponse toCancelResponse(Reservation reservation) {
         return new CancelReservationResponse(
                 reservation.getId(),

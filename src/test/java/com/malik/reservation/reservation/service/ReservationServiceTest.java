@@ -743,6 +743,69 @@ class ReservationServiceTest {
         assertEquals(ResourceStatus.AVAILABLE, resource.getStatus());
     }
 
+
+    @Test
+    void expireHold_shouldExpireReservationAndReleaseResource_whenHoldHasExpired() {
+        Instant heldAt = Instant.now().minusSeconds(600);
+        Instant expiresAt = heldAt.plusSeconds(300);
+
+        Reservation reservation = Reservation.createHold(
+                user,
+                resource,
+                heldAt,
+                expiresAt
+        );
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        boolean expired = reservationService.expireHold(reservation.getId());
+
+        assertTrue(expired);
+        assertEquals(ReservationStatus.EXPIRED, reservation.getStatus());
+        assertEquals(ResourceStatus.AVAILABLE, resource.getStatus());
+
+        InOrder inOrder = inOrder(resourceRepository, reservationRepository);
+        inOrder.verify(resourceRepository).findByIdForUpdate(resourceId);
+        inOrder.verify(reservationRepository).findByIdForUpdate(reservation.getId());
+    }
+
+    @Test
+    void expireHold_shouldNotExpireReservation_whenHoldHasNotExpired() {
+        Instant heldAt = Instant.now();
+        Instant expiresAt = heldAt.plusSeconds(300);
+
+        Reservation reservation = Reservation.createHold(user, resource, heldAt, expiresAt);
+
+        ReflectionTestUtils.setField(reservation, "id", UUID.randomUUID());
+        resource.hold();
+
+        when(reservationRepository.findById(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        when(resourceRepository.findByIdForUpdate(resourceId))
+                .thenReturn(Optional.of(resource));
+
+        when(reservationRepository.findByIdForUpdate(reservation.getId()))
+                .thenReturn(Optional.of(reservation));
+
+        boolean expired = reservationService.expireHold(reservation.getId());
+
+        assertFalse(expired);
+        assertEquals(ReservationStatus.HELD, reservation.getStatus());
+        assertEquals(ResourceStatus.HELD, resource.getStatus());
+    }
+
+
     private Event createDraftEvent() {
         return Event.createDraft(
                 "Test Event",
