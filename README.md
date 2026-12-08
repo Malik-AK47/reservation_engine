@@ -1,8 +1,9 @@
+
 # Concurrency-Safe Reservation Engine
 
 A Spring Boot backend for reserving limited resources (such as seats at an event) where **two users can never successfully claim the same resource**, even when requests race, clients retry, or a transaction fails.
 
-> **Project status: in active development.** The database schema and design are complete; the reservation workflows and concurrency tests are being built. See [Project Status](#project-status) for exactly what works today. Nothing below is claimed as finished unless it is marked ✅.
+> **Project status: Core reservation lifecycle implemented.** Authentication, event and resource management, hold creation, confirmation, cancellation, scheduled expiry, idempotency, and PostgreSQL concurrency tests are implemented. Release-readiness work is in progress.
 
 ---
 
@@ -10,7 +11,7 @@ A Spring Boot backend for reserving limited resources (such as seats at an event
 
 A naive booking flow does this:
 
-1. Check whether the seat is available.
+1. Check whether the resource is available.
 2. Insert a booking.
 
 Two requests can both pass step 1 before either completes step 2, which produces a **double booking**. This project is about preventing that properly, not hiding it behind a UI.
@@ -150,88 +151,122 @@ Hold creation requires an `Idempotency-Key` header.
 
 ---
 
+
 ## Project status
 
-Legend: ✅ done and verified · 🚧 in progress · 📋 planned
+Legend: ✅ implemented and verified · 🚧 in progress · 📋 planned
 
-| Area | Status | Notes                                                     |
-| --- | --- |-----------------------------------------------------------|
-| Requirements (SRS v2.0) | ✅ | Core vs Advanced scope agreed                             |
-| Architecture and transaction strategy | ✅ | Modular monolith, pessimistic locking, constraint defense |
-| ER model and schema design | ✅ | Five tables, all constraints specified                    |
-| Flyway migration `V1__create_core_schema.sql` | ✅ | Applied and verified                                      |
-| Package structure | ✅ | See above                                                 |
-| JPA entity mappings and repositories | ✅ | Only currently required                                   |
-| Global exception handling and error format | ✅ | Only currently required                                   |
-| Security: registration, login, JWT | ✅ | Implemented                                               |
-| Hold creation with row locking | 📋 | In progress                                               |
-| Idempotent hold creation | 📋 |                                                           |
-| Confirm and cancel | 📋 |                                                           |
-| Expiry worker | 📋 |                                                           |
-| Concurrency tests (100 concurrent requests) | 📋 | Results will be recorded here once measured               |
-| OpenAPI documentation | 📋 |                                                           |
+| Area | Status |
+| --- | --- |
+| Requirements and architecture | ✅ |
+| Database schema and Flyway migration | ✅ |
+| JPA entities and repositories | ✅ |
+| Global exception handling | ✅ |
+| Registration, login and JWT security | ✅ |
+| Event and resource management | ✅ |
+| Hold creation with pessimistic row locking | ✅ |
+| Database constraint preventing double booking | ✅ |
+| Idempotent hold creation | ✅ |
+| Reservation confirmation | ✅ |
+| Reservation cancellation | ✅ |
+| Scheduled hold expiry | ✅ |
+| Concurrent reservation tests | ✅ |
+| OpenAPI documentation | 📋 |
 
 ---
-
 ## Getting started
 
-> Commands below follow the standard layout of this repo (Maven wrapper and `compose.yaml`). Confirm them against your own setup and edit if they differ.
+### Prerequisites
 
-**Prerequisites:** Java (the version pinned in `pom.xml`), Docker, and Docker Compose.
+- Java 21
+- Docker Desktop
+- Docker Compose
+
+### Environment setup
+
+1. Copy `.env.example` to `.env`.
+2. Replace the placeholder database password and JWT secret with your own values.
+3. Keep `.env` private. Do not commit it.
+
+### Start PostgreSQL
 
 ```bash
-# Start PostgreSQL
 docker compose up -d
-
-# Run the application (Flyway applies the schema on startup)
-./mvnw spring-boot:run
-
-# Run tests
-./mvnw test
 ```
 
-Configuration lives in `src/main/resources/application.properties`. Secrets such as the JWT signing key and database password must come from environment variables.
+### Run the application
+
+On Windows:
+
+```powershell
+.\mvnw.cmd spring-boot:run
+```
+
+The application runs on `http://localhost:8080`.
+
+Flyway applies database migrations automatically when the application starts.
+
+### Run tests
+
+On Windows:
+
+```powershell
+.\mvnw.cmd test
+```
+
+Docker must be running for the Testcontainers integration tests, which use a real PostgreSQL database.
 
 ---
 
-## API overview (planned)
+### 3. API Overview
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `POST /api/auth/register` | Public | Register a user |
-| `POST /api/auth/login` | Public | Log in and receive a token |
-| `GET /api/events` | Public | List published events |
-| `GET /api/events/{eventId}/resources` | Public | View resource availability (advisory only) |
-| `POST /api/admin/events` | Admin | Create an event |
-| `POST /api/admin/events/{eventId}/resources` | Admin | Add resources to an event |
-| `POST /api/reservations/holds` | Authenticated | Create a hold (requires `Idempotency-Key`) |
-| `POST /api/reservations/{id}/confirm` | Owner | Confirm an unexpired hold |
-| `POST /api/reservations/{id}/cancel` | Owner | Cancel an eligible reservation |
-| `GET /api/reservations/me` | Authenticated | View own reservation history |
-
+| `POST /api/v1/auth/register` | Public | Register a new user |
+| `POST /api/v1/auth/login` | Public | Log in and receive an authentication token |
+| `GET /api/v1/events` | Public | List published events |
+| `GET /api/v1/events/{id}` | Public | View event details |
+| `GET /api/v1/events/{eventId}/resources` | Public | View resource availability (advisory only) |
+| `POST /api/v1/admin/events` | Admin | Create an event |
+| `PUT /api/v1/admin/events/{id}` | Admin | Update an existing event |
+| `POST /api/v1/admin/events/{id}/publish` | Admin | Publish an event |
+| `POST /api/v1/admin/events/{eventId}/resources` | Admin | Add resources to an event |
+| `POST /api/v1/reservations/holds` | Authenticated | Create a reservation hold |
+| `POST /api/v1/reservations/{reservationId}/confirm` | Owner | Confirm an unexpired reservation hold |
+| `POST /api/v1/reservations/{reservationId}/cancel` | Owner | Cancel an eligible reservation |
 Swagger/OpenAPI location will be added once implemented.
 
 ---
 
+
 ## Testing approach
 
-- **Unit tests:** state-transition rules, ownership and role policy, idempotency payload hashing.
-- **Integration tests on real PostgreSQL** (Testcontainers): constraints, locking, rollback behavior, security and ownership.
-- **Mandatory concurrency tests**, to be run with a synchronization barrier so requests truly contend:
-    - 100 concurrent requests, different keys, one resource: exactly 1 active reservation succeeds
-    - 100 concurrent retries with the same key and payload: exactly 1 logical hold
-    - Confirm racing with expiry: exactly one transition wins
-    - Cancel racing with a new hold: no duplicate active allocation
+- **Unit tests:** domain state transitions, business rules, validation and idempotency behavior.
+- **Integration tests:** database constraints, repository behavior, transaction handling and API security.
+- **Concurrency tests using PostgreSQL and Testcontainers:**
+  - Two users concurrently attempt to hold the same resource. Exactly one succeeds.
+  - Concurrent requests with the same idempotency key and payload replay the same logical reservation.
+  - Concurrent requests with the same idempotency key but different payloads result in one successful request and one conflict.
 
-Results will be recorded in this README only after they have actually been run. No performance numbers will be published without a documented measurement and environment.
+These tests verify specific concurrent request scenarios. They are not a 100-request load test, and no performance or throughput claims are made.
 
 ---
 
+
 ## Roadmap
 
-**Core release (current focus):** authentication, events and resources, hold / confirm / cancel / expire, idempotency, Flyway, automated tests, Docker Compose, OpenAPI.
+**Core release — release readiness:**
+- Accurate project documentation and setup instructions
+- OpenAPI / Swagger documentation
+- GitHub Actions continuous integration
+- Full test-suite verification
 
-**Advanced release (only after Core is correct and tested):** Redis (read cache and rate limiting), RabbitMQ with a transactional outbox, retries and dead-letter queue, Prometheus and Grafana metrics, k6 load tests.
+**Advanced release — after the Core release:**
+- Redis for caching and rate limiting
+- RabbitMQ with a transactional outbox
+- Retries and dead-letter queue
+- Prometheus and Grafana metrics
+- k6 load testing
 
 **Out of scope:** payments and refunds, microservices, Kubernetes, Kafka, Elasticsearch, exactly-once message delivery.
 
