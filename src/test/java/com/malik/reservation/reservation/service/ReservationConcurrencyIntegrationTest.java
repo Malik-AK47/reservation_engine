@@ -197,6 +197,76 @@ class ReservationConcurrencyIntegrationTest {
         }
     }
 
+
+    @Test
+    void concurrentRequests_sameIdempotencyKeyWithDifferentPayload_shouldRejectOneRequest() throws Exception {
+        AppUser user = createUser("different-payload");
+
+        Resource firstResource = createPublishedResource();
+        Resource secondResource = createPublishedResource();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+
+            String sameIdempotencyKey = "same-key-different-payload";
+
+            Future<HoldReservationResponse> firstRequest = submitHold(
+                    executor,
+                    user.getId(),
+                    sameIdempotencyKey,
+                    firstResource.getId(),
+                    ready,
+                    start
+            );
+
+            Future<HoldReservationResponse> secondRequest = submitHold(
+                    executor,
+                    user.getId(),
+                    sameIdempotencyKey,
+                    secondResource.getId(),
+                    ready,
+                    start
+            );
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+
+            start.countDown();
+
+            Outcome firstOutcome = getOutcome(firstRequest);
+            Outcome secondOutcome = getOutcome(secondRequest);
+
+            assertThat(countSuccessful(firstOutcome, secondOutcome))
+                    .isEqualTo(1);
+
+            assertThat(countBusinessFailures(firstOutcome, secondOutcome))
+                    .isEqualTo(1);
+
+            assertThat(reservationRepository.count()).isEqualTo(1);
+            assertThat(idempotencyRecordRepository.count()).isEqualTo(1);
+
+            UUID heldResourceId = firstOutcome.response() != null ? firstResource.getId() : secondResource.getId();
+
+            UUID rejectedResourceId = firstOutcome.response() != null ? secondResource.getId() : firstResource.getId();
+
+            assertThat(resourceRepository.findById(heldResourceId)
+                    .orElseThrow()
+                    .getStatus())
+                    .isEqualTo(ResourceStatus.HELD);
+
+            assertThat(resourceRepository.findById(rejectedResourceId)
+                    .orElseThrow()
+                    .getStatus())
+                    .isEqualTo(ResourceStatus.AVAILABLE);
+
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
     private AppUser createUser(String suffix) {
         return appUserRepository.saveAndFlush(
                 AppUser.create(
